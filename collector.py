@@ -208,7 +208,17 @@ def verify_live(raw, players):
     return live
 
 
-def account(entry, gw, read, players, clubs, positions, live):
+def verify_history_numbers(row, gw, provisional):
+    # FPL may not publish ranks until the current event is processed.
+    # Preserve nulls, never substitute zero or permit null settled ranks.
+    for key, value in row.items():
+        if (provisional and row["event"] == gw and key in ("rank", "overall_rank")
+                and value is None):
+            continue
+        check(integer(value), f"invalid history integer for {key} (GW {row['event']})")
+
+
+def account(entry, gw, read, players, clubs, positions, live, provisional=False):
     path = f"entry/{entry}/"
     profile = fields(read(path), PROFILE)
     check(profile["id"] == entry and profile["current_event"] == gw, "wrong entry or profile GW")
@@ -218,7 +228,7 @@ def account(entry, gw, read, players, clubs, positions, live):
     h = read(path+"history/")
     history = [fields(r, HISTORY) for r in rows(h["current"])]
     for r in history:
-        check(all(integer(v) for v in r.values()), "invalid history numbers")
+        verify_history_numbers(r, gw, provisional)
     rounds = index(history, "event")
     check(set(rounds) == set(range(profile["started_event"],gw+1)), "incomplete entry history")
     chips = [fields(r, ("event","name","time")) for r in rows(h["chips"], empty=True)]
@@ -232,7 +242,8 @@ def account(entry, gw, read, players, clubs, positions, live):
         instant(tr["time"])
     doc = read(path+f"event/{gw}/picks/")
     locked = fields(doc["entry_history"], HISTORY)
-    check(locked["event"] == gw and all(integer(v) for v in locked.values()), "wrong picks GW or history")
+    check(locked["event"] == gw, "wrong picks GW or history")
+    verify_history_numbers(locked, gw, provisional)
     squad = sorted([fields(r, PICK) for r in rows(doc["picks"])], key=lambda p:p["position"])
     check([p["position"] for p in squad] == list(range(1,16)), "bad squad slots")
     check(len(index(squad, "element")) == 15, "duplicate player in squad")
@@ -325,7 +336,8 @@ def refresh(previous, out, fetch=None, clock=utc):
         accounts = {}
         for entry in ENTRIES:
             try:
-                accounts[str(entry)] = account(entry,gw,read,players,index(teams),index(positions),live)
+                accounts[str(entry)] = account(entry,gw,read,players,index(teams),index(positions),live,
+                                               provisional=not (event["finished"] and event["data_checked"]))
                 states[str(entry)] = "validated"
             except (ValueError, KeyError, TypeError, IndexError, OSError) as exc:
                 states[str(entry)] = "unavailable"

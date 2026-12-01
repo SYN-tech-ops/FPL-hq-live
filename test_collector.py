@@ -102,6 +102,42 @@ class FeedTests(unittest.TestCase):
                 self.assertFalse((self.root/str(i)/"latest.json").exists())
                 self.assertFalse(c.prior(self.root/str(i),"status.json")["complete"])
 
+    def test_live_null_ranks_are_preserved(self):
+        for entry in c.ENTRIES:
+            path = f"entry/{entry}/"
+            self.raw[path+"history/"]["current"][-1].update(rank=None, overall_rank=None)
+            self.raw[path+"event/10/picks/"]["entry_history"].update(rank=None, overall_rank=None)
+        self.assertEqual(self.run_feed("empty","live"),0)
+        latest = c.prior(self.root/"live","latest.json")
+        history = c.prior(self.root/"live","history.json")
+        self.assertEqual(latest["scoring_state"],"provisional")
+        for entry in c.ENTRIES:
+            a = latest["accounts"][str(entry)]
+            self.assertIsNone(a["gw_summary"]["rank"])
+            self.assertIsNone(a["gw_summary"]["overall_rank"])
+            self.assertEqual(len(a["picks"]),15)
+            self.assertIsNone(history[str(entry)]["history"][-1]["rank"])
+
+    def test_invalid_history_numbers_still_fail(self):
+        for i, mutate in enumerate((
+            lambda d:d["entry/601071/history/"]["current"][-2].update(rank=None),
+            lambda d:d["entry/601071/history/"]["current"][-1].update(points=None),
+            lambda d:d["entry/601071/history/"]["current"][-1].update(rank="1"),
+            lambda d:d["entry/601071/event/10/picks/"]["entry_history"].update(bank=None),
+            lambda d:d["entry/601071/event/10/picks/"]["entry_history"].update(rank=True),
+        )):
+            with self.subTest(i=i):
+                data = raw_for()
+                mutate(data)
+                self.assertEqual(self.run_feed("empty",f"bad{i}",data),2)
+        data = raw_for()
+        data["bootstrap-static/"]["events"][9].update(finished=True,data_checked=True)
+        data["entry/601071/history/"]["current"][-1].update(rank=None)
+        self.assertEqual(self.run_feed("empty","settledbad",data),2)
+        data["entry/601071/history/"]["current"][-1].update(rank=1)
+        data["entry/601071/event/10/picks/"]["entry_history"].update(overall_rank=None)
+        self.assertEqual(self.run_feed("empty","settledpicksbad",data),2)
+
     def test_schedule_and_deadline_transition(self):
         self.run_feed("empty","first")
         folder = self.root/"first"
